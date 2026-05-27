@@ -1,96 +1,155 @@
-const express = require('express');
-const pool    = require('../db/pool');
-const { requireAuth } = require('../middleware/auth');
-const router  = express.Router();
+const express   = require('express');
+const pool      = require('../db/pool');
+const Categoria = require('../models/Categoria');
+const Proveedor = require('../models/Proveedor');
+const { requireAuth, requireRole } = require('../middleware/auth');
+const router = express.Router();
 
-// ===== CATEGORIAS =====
+// ============================================================
+// CATEGORÍAS  — CRUD via ORM (Sequelize)
+// ============================================================
+
+// GET /api/categorias
 router.get('/categorias', requireAuth, async (req, res) => {
   try {
-    const result = await pool.query(`
-      SELECT cat.*, COUNT(p.id) AS num_productos
-      FROM categorias cat
-      LEFT JOIN productos p ON p.categoria_id = cat.id
-      GROUP BY cat.id ORDER BY cat.nombre
+    // ORM: lista de categorías
+    const cats = await Categoria.findAll({ order: [['nombre', 'ASC']] });
+
+    // SQL explícito solo para el conteo de productos (consulta agregada)
+    const counts = await pool.query(`
+      SELECT categoria_id, COUNT(*) AS num_productos
+      FROM productos
+      GROUP BY categoria_id
     `);
-    res.json(result.rows);
-  } catch (err) { res.status(500).json({ error: 'Error al obtener categorías' }); }
+    const countMap = {};
+    counts.rows.forEach(r => { countMap[r.categoria_id] = parseInt(r.num_productos); });
+
+    const data = cats.map(c => ({
+      ...c.toJSON(),
+      num_productos: countMap[c.id] || 0,
+    }));
+    res.json(data);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al obtener categorías' });
+  }
 });
 
-router.post('/categorias', requireAuth, async (req, res) => {
+// POST /api/categorias  — solo gerente y bodeguero
+router.post('/categorias', requireAuth, requireRole('gerente', 'bodeguero'), async (req, res) => {
   const { nombre, descripcion } = req.body;
   if (!nombre) return res.status(400).json({ error: 'Nombre requerido' });
   try {
-    const result = await pool.query(
-      'INSERT INTO categorias (nombre, descripcion) VALUES ($1,$2) RETURNING *',
-      [nombre, descripcion]
-    );
-    res.status(201).json(result.rows[0]);
-  } catch (err) { res.status(500).json({ error: 'Error al crear categoría' }); }
+    // ORM: crear categoría
+    const cat = await Categoria.create({ nombre, descripcion });
+    res.status(201).json(cat);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al crear categoría' });
+  }
 });
 
-router.put('/categorias/:id', requireAuth, async (req, res) => {
+// PUT /api/categorias/:id  — solo gerente y bodeguero
+router.put('/categorias/:id', requireAuth, requireRole('gerente', 'bodeguero'), async (req, res) => {
   const { nombre, descripcion } = req.body;
   if (!nombre) return res.status(400).json({ error: 'Nombre requerido' });
   try {
-    const result = await pool.query(
-      'UPDATE categorias SET nombre=$1, descripcion=$2 WHERE id=$3 RETURNING *',
-      [nombre, descripcion, req.params.id]
-    );
-    if (result.rows.length === 0) return res.status(404).json({ error: 'Categoría no encontrada' });
-    res.json(result.rows[0]);
-  } catch (err) { res.status(500).json({ error: 'Error al actualizar categoría' }); }
+    // ORM: buscar y actualizar
+    const cat = await Categoria.findByPk(req.params.id);
+    if (!cat) return res.status(404).json({ error: 'Categoría no encontrada' });
+    await cat.update({ nombre, descripcion });
+    res.json(cat);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al actualizar categoría' });
+  }
 });
 
-router.delete('/categorias/:id', requireAuth, async (req, res) => {
+// DELETE /api/categorias/:id  — solo gerente
+router.delete('/categorias/:id', requireAuth, requireRole('gerente'), async (req, res) => {
   try {
-    await pool.query('DELETE FROM categorias WHERE id=$1', [req.params.id]);
+    // ORM: buscar y eliminar
+    const cat = await Categoria.findByPk(req.params.id);
+    if (!cat) return res.status(404).json({ error: 'Categoría no encontrada' });
+    await cat.destroy();
     res.json({ message: 'Categoría eliminada' });
-  } catch (err) { res.status(500).json({ error: 'No se puede eliminar: tiene productos asociados' }); }
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'No se puede eliminar: tiene productos asociados' });
+  }
 });
 
-// ===== PROVEEDORES =====
+// ============================================================
+// PROVEEDORES  — CRUD via ORM (Sequelize)
+// ============================================================
+
+// GET /api/proveedores
 router.get('/proveedores', requireAuth, async (req, res) => {
   try {
-    const result = await pool.query(`
-      SELECT pr.*, COUNT(p.id) AS num_productos
-      FROM proveedores pr
-      LEFT JOIN productos p ON p.proveedor_id = pr.id
-      GROUP BY pr.id ORDER BY pr.nombre
+    // ORM: lista de proveedores
+    const provs = await Proveedor.findAll({ order: [['nombre', 'ASC']] });
+
+    // SQL explícito para el conteo de productos
+    const counts = await pool.query(`
+      SELECT proveedor_id, COUNT(*) AS num_productos
+      FROM productos
+      GROUP BY proveedor_id
     `);
-    res.json(result.rows);
-  } catch (err) { res.status(500).json({ error: 'Error al obtener proveedores' }); }
+    const countMap = {};
+    counts.rows.forEach(r => { countMap[r.proveedor_id] = parseInt(r.num_productos); });
+
+    res.json(provs.map(p => ({
+      ...p.toJSON(),
+      num_productos: countMap[p.id] || 0,
+    })));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al obtener proveedores' });
+  }
 });
 
-router.post('/proveedores', requireAuth, async (req, res) => {
+// POST /api/proveedores  — solo gerente y bodeguero
+router.post('/proveedores', requireAuth, requireRole('gerente', 'bodeguero'), async (req, res) => {
   const { nombre, telefono, email, direccion } = req.body;
   if (!nombre) return res.status(400).json({ error: 'Nombre requerido' });
   try {
-    const result = await pool.query(
-      'INSERT INTO proveedores (nombre, telefono, email, direccion) VALUES ($1,$2,$3,$4) RETURNING *',
-      [nombre, telefono, email, direccion]
-    );
-    res.status(201).json(result.rows[0]);
-  } catch (err) { res.status(500).json({ error: 'Error al crear proveedor' }); }
+    // ORM: crear proveedor
+    const prov = await Proveedor.create({ nombre, telefono, email, direccion });
+    res.status(201).json(prov);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al crear proveedor' });
+  }
 });
 
-router.put('/proveedores/:id', requireAuth, async (req, res) => {
+// PUT /api/proveedores/:id  — solo gerente y bodeguero
+router.put('/proveedores/:id', requireAuth, requireRole('gerente', 'bodeguero'), async (req, res) => {
   const { nombre, telefono, email, direccion } = req.body;
   if (!nombre) return res.status(400).json({ error: 'Nombre requerido' });
   try {
-    const result = await pool.query(
-      'UPDATE proveedores SET nombre=$1, telefono=$2, email=$3, direccion=$4 WHERE id=$5 RETURNING *',
-      [nombre, telefono, email, direccion, req.params.id]
-    );
-    if (result.rows.length === 0) return res.status(404).json({ error: 'Proveedor no encontrado' });
-    res.json(result.rows[0]);
-  } catch (err) { res.status(500).json({ error: 'Error al actualizar proveedor' }); }
+    // ORM: buscar y actualizar
+    const prov = await Proveedor.findByPk(req.params.id);
+    if (!prov) return res.status(404).json({ error: 'Proveedor no encontrado' });
+    await prov.update({ nombre, telefono, email, direccion });
+    res.json(prov);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al actualizar proveedor' });
+  }
 });
 
-router.delete('/proveedores/:id', requireAuth, async (req, res) => {
+// DELETE /api/proveedores/:id  — solo gerente
+router.delete('/proveedores/:id', requireAuth, requireRole('gerente'), async (req, res) => {
   try {
-    await pool.query('DELETE FROM proveedores WHERE id=$1', [req.params.id]);
+    // ORM: buscar y eliminar
+    const prov = await Proveedor.findByPk(req.params.id);
+    if (!prov) return res.status(404).json({ error: 'Proveedor no encontrado' });
+    await prov.destroy();
     res.json({ message: 'Proveedor eliminado' });
-  } catch (err) { res.status(500).json({ error: 'No se puede eliminar: tiene productos asociados' }); }
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'No se puede eliminar: tiene productos asociados' });
+  }
 });
 
 module.exports = router;

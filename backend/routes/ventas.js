@@ -1,10 +1,10 @@
 const express = require('express');
 const pool    = require('../db/pool');
-const { requireAuth } = require('../middleware/auth');
+const { requireAuth, requireRole } = require('../middleware/auth');
 const router  = express.Router();
 
-// GET /api/ventas - JOIN múltiples tablas
-router.get('/', requireAuth, async (req, res) => {
+// GET /api/ventas  — gerente, vendedor, cajero
+router.get('/', requireAuth, requireRole('gerente', 'vendedor', 'cajero'), async (req, res) => {
   try {
     const result = await pool.query(`
       SELECT v.id, v.fecha, v.total, v.estado,
@@ -12,8 +12,8 @@ router.get('/', requireAuth, async (req, res) => {
              e.nombre || ' ' || e.apellido AS empleado,
              (SELECT COUNT(*) FROM detalle_ventas WHERE venta_id = v.id) AS items
       FROM ventas v
-      LEFT JOIN clientes c ON c.id = v.cliente_id
-      JOIN empleados e     ON e.id = v.empleado_id
+      LEFT JOIN clientes c  ON c.id = v.cliente_id
+      JOIN empleados e      ON e.id = v.empleado_id
       ORDER BY v.fecha DESC
     `);
     res.json(result.rows);
@@ -23,11 +23,11 @@ router.get('/', requireAuth, async (req, res) => {
   }
 });
 
-// GET /api/ventas/:id - detalle completo de una venta
-router.get('/:id', requireAuth, async (req, res) => {
+// GET /api/ventas/:id  — detalle completo
+router.get('/:id', requireAuth, requireRole('gerente', 'vendedor', 'cajero'), async (req, res) => {
   try {
     const venta = await pool.query(`
-      SELECT v.*, 
+      SELECT v.*,
              c.nombre || ' ' || c.apellido AS cliente,
              e.nombre || ' ' || e.apellido AS empleado
       FROM ventas v
@@ -35,7 +35,8 @@ router.get('/:id', requireAuth, async (req, res) => {
       JOIN empleados e     ON e.id = v.empleado_id
       WHERE v.id = $1
     `, [req.params.id]);
-    if (venta.rows.length === 0) return res.status(404).json({ error: 'Venta no encontrada' });
+    if (venta.rows.length === 0)
+      return res.status(404).json({ error: 'Venta no encontrada' });
 
     const detalle = await pool.query(`
       SELECT dv.id, dv.cantidad, dv.precio_unit, dv.subtotal,
@@ -51,8 +52,9 @@ router.get('/:id', requireAuth, async (req, res) => {
   }
 });
 
-// POST /api/ventas - TRANSACCIÓN EXPLÍCITA con ROLLBACK
-router.post('/', requireAuth, async (req, res) => {
+// POST /api/ventas  — invoca SP sp_registrar_venta
+// Roles: gerente, vendedor, cajero
+router.post('/', requireAuth, requireRole('gerente', 'vendedor', 'cajero'), async (req, res) => {
   const { cliente_id, items } = req.body;
   const empleado_id = req.session.user.id;
 
@@ -64,92 +66,65 @@ router.post('/', requireAuth, async (req, res) => {
   try {
     await client.query('BEGIN');
 
-    // Validar stock y calcular total
-    let total = 0;
-    for (const item of items) {
-      if (!item.producto_id || !item.cantidad || item.cantidad <= 0) {
-        throw new Error(`Item inválido: producto_id y cantidad > 0 son requeridos`);
-      }
-      const prod = await client.query(
-        'SELECT id, nombre, precio, stock FROM productos WHERE id = $1 FOR UPDATE',
-        [item.producto_id]
-      );
-      if (prod.rows.length === 0) {
-        throw new Error(`Producto ID ${item.producto_id} no existe`);
-      }
-      if (prod.rows[0].stock < item.cantidad) {
-        throw new Error(`Stock insuficiente para "${prod.rows[0].nombre}": disponible ${prod.rows[0].stock}, solicitado ${item.cantidad}`);
-      }
-      item._precio = parseFloat(prod.rows[0].precio);
-      total += item._precio * item.cantidad;
-    }
+    // Llamada al stored procedure
+    const result = await client.query(
+      `SELECT p_venta_id, p_total, p_error
+       FROM sp_registrar_venta($1, $2, $3::json)`,
+      [
+        cliente_id || null,
+        empleado_id,
+        JSON.stringify(items),
+      ]
+    );
 
-    // Crear la venta
-    const ventaResult = await client.query(`
-      INSERT INTO ventas (cliente_id, empleado_id, total, estado)
-      VALUES ($1, $2, $3, 'completada') RETURNING id
-    `, [cliente_id || null, empleado_id, total.toFixed(2)]);
-    const ventaId = ventaResult.rows[0].id;
+    const { p_venta_id, p_total, p_error } = result.rows[0];
 
-    // Insertar detalle y descontar stock
-    for (const item of items) {
-      await client.query(`
-        INSERT INTO detalle_ventas (venta_id, producto_id, cantidad, precio_unit)
-        VALUES ($1, $2, $3, $4)
-      `, [ventaId, item.producto_id, item.cantidad, item._precio]);
-
-      await client.query(`
-        UPDATE productos SET stock = stock - $1 WHERE id = $2
-      `, [item.cantidad, item.producto_id]);
+    if (p_error) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: p_error });
     }
 
     await client.query('COMMIT');
-    res.status(201).json({ message: 'Venta registrada exitosamente', venta_id: ventaId, total });
+    res.status(201).json({
+      message:  'Venta registrada exitosamente',
+      venta_id: p_venta_id,
+      total:    parseFloat(p_total),
+    });
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('ROLLBACK ejecutado:', err.message);
-    res.status(400).json({ error: err.message || 'Error al registrar venta, se realizó ROLLBACK' });
+    res.status(500).json({ error: err.message || 'Error al registrar venta' });
   } finally {
     client.release();
   }
 });
 
-// PUT /api/ventas/:id/anular - anular venta y restaurar stock
-router.put('/:id/anular', requireAuth, async (req, res) => {
+// PUT /api/ventas/:id/anular  — invoca SP sp_anular_venta
+// Roles: gerente y vendedor
+router.put('/:id/anular', requireAuth, requireRole('gerente', 'vendedor'), async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
-    const venta = await client.query(
-      "SELECT * FROM ventas WHERE id = $1 FOR UPDATE",
-      [req.params.id]
-    );
-    if (venta.rows.length === 0) throw new Error('Venta no encontrada');
-    if (venta.rows[0].estado === 'anulada') throw new Error('La venta ya está anulada');
-
-    const detalle = await client.query(
-      'SELECT * FROM detalle_ventas WHERE venta_id = $1',
+    // Llamada al stored procedure
+    const result = await client.query(
+      'SELECT p_ok, p_error FROM sp_anular_venta($1)',
       [req.params.id]
     );
 
-    // Restaurar stock
-    for (const item of detalle.rows) {
-      await client.query(
-        'UPDATE productos SET stock = stock + $1 WHERE id = $2',
-        [item.cantidad, item.producto_id]
-      );
+    const { p_ok, p_error } = result.rows[0];
+
+    if (!p_ok) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: p_error });
     }
-
-    await client.query(
-      "UPDATE ventas SET estado = 'anulada' WHERE id = $1",
-      [req.params.id]
-    );
 
     await client.query('COMMIT');
     res.json({ message: 'Venta anulada y stock restaurado' });
   } catch (err) {
     await client.query('ROLLBACK');
-    res.status(400).json({ error: err.message });
+    console.error('ROLLBACK ejecutado:', err.message);
+    res.status(500).json({ error: err.message });
   } finally {
     client.release();
   }

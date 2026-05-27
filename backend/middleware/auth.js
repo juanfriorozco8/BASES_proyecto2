@@ -1,3 +1,4 @@
+// Verifica que el usuario tenga sesión activa
 function requireAuth(req, res, next) {
   if (!req.session || !req.session.user) {
     return res.status(401).json({ error: 'No autenticado' });
@@ -5,14 +6,23 @@ function requireAuth(req, res, next) {
   next();
 }
 
-function requireAdmin(req, res, next) {
-  if (!req.session || !req.session.user) {
-    return res.status(401).json({ error: 'No autenticado' });
-  }
-  if (req.session.user.rol !== 'admin') {
-    return res.status(403).json({ error: 'Acceso denegado: se requiere rol admin' });
-  }
-  next();
+// Acepta uno o varios roles permitidos
+// Uso: requireRole('gerente')  o  requireRole('gerente', 'vendedor')
+function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!req.session || !req.session.user) {
+      return res.status(401).json({ error: 'No autenticado' });
+    }
+    if (!roles.includes(req.session.user.rol)) {
+      return res.status(403).json({
+        error: `Acceso denegado. Se requiere uno de estos roles: ${roles.join(', ')}`,
+      });
+    }
+    next();
+  };
 }
 
-module.exports = { requireAuth, requireAdmin };
+// Alias para compatibilidad con código existente
+const requireAdmin = requireRole('gerente');
+
+module.exports = { requireAuth, requireRole, requireAdmin };

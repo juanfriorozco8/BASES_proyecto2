@@ -1,18 +1,18 @@
 const express = require('express');
 const pool    = require('../db/pool');
-const { requireAuth } = require('../middleware/auth');
+const { requireAuth, requireRole } = require('../middleware/auth');
 const router  = express.Router();
 
-// GET /api/productos - con JOIN (categoria + proveedor)
+// GET /api/productos  — todos los roles autenticados
 router.get('/', requireAuth, async (req, res) => {
   try {
     const result = await pool.query(`
       SELECT p.id, p.nombre, p.descripcion, p.precio, p.stock, p.stock_minimo,
              p.creado_en,
-             c.id AS categoria_id, c.nombre AS categoria,
+             c.id  AS categoria_id, c.nombre  AS categoria,
              pr.id AS proveedor_id, pr.nombre AS proveedor
       FROM productos p
-      JOIN categorias c  ON c.id = p.categoria_id
+      JOIN categorias c   ON c.id  = p.categoria_id
       JOIN proveedores pr ON pr.id = p.proveedor_id
       ORDER BY p.id
     `);
@@ -23,10 +23,12 @@ router.get('/', requireAuth, async (req, res) => {
   }
 });
 
-// GET /api/productos/stock-bajo - usa VIEW
+// GET /api/productos/stock-bajo  — todos los roles autenticados
 router.get('/stock-bajo', requireAuth, async (req, res) => {
   try {
-    const result = await pool.query('SELECT * FROM vista_stock_bajo ORDER BY stock ASC');
+    const result = await pool.query(
+      'SELECT * FROM vista_stock_bajo ORDER BY stock ASC'
+    );
     res.json(result.rows);
   } catch (err) {
     console.error(err);
@@ -34,65 +36,112 @@ router.get('/stock-bajo', requireAuth, async (req, res) => {
   }
 });
 
-// GET /api/productos/:id
+// GET /api/productos/:id  — todos los roles autenticados
 router.get('/:id', requireAuth, async (req, res) => {
   try {
     const result = await pool.query(`
       SELECT p.*, c.nombre AS categoria, pr.nombre AS proveedor
       FROM productos p
-      JOIN categorias c   ON c.id = p.categoria_id
-      JOIN proveedores pr  ON pr.id = p.proveedor_id
+      JOIN categorias c   ON c.id  = p.categoria_id
+      JOIN proveedores pr ON pr.id = p.proveedor_id
       WHERE p.id = $1
     `, [req.params.id]);
-    if (result.rows.length === 0) return res.status(404).json({ error: 'Producto no encontrado' });
+    if (result.rows.length === 0)
+      return res.status(404).json({ error: 'Producto no encontrado' });
     res.json(result.rows[0]);
   } catch (err) {
     res.status(500).json({ error: 'Error al obtener producto' });
   }
 });
 
-// POST /api/productos
-router.post('/', requireAuth, async (req, res) => {
+// POST /api/productos  — invoca SP sp_upsert_producto (INSERT)
+router.post('/', requireAuth, requireRole('gerente', 'bodeguero'), async (req, res) => {
   const { nombre, descripcion, precio, stock, stock_minimo, categoria_id, proveedor_id } = req.body;
-  if (!nombre || !precio || !categoria_id || !proveedor_id) {
-    return res.status(400).json({ error: 'Campos requeridos: nombre, precio, categoria_id, proveedor_id' });
-  }
+  const client = await pool.connect();
   try {
-    const result = await pool.query(`
-      INSERT INTO productos (nombre, descripcion, precio, stock, stock_minimo, categoria_id, proveedor_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *
-    `, [nombre, descripcion, precio, stock || 0, stock_minimo || 5, categoria_id, proveedor_id]);
-    res.status(201).json(result.rows[0]);
+    await client.query('BEGIN');
+
+    const result = await client.query(
+      `SELECT p_result_id, p_error
+       FROM sp_upsert_producto(NULL, $1, $2, $3, $4, $5, $6, $7)`,
+      [nombre, descripcion || null, precio, stock || 0,
+       stock_minimo || 5, categoria_id, proveedor_id]
+    );
+    const { p_result_id, p_error } = result.rows[0];
+
+    if (p_error) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: p_error });
+    }
+
+    await client.query('COMMIT');
+
+    // Devolver el producto completo con joins
+    const prod = await pool.query(`
+      SELECT p.*, c.nombre AS categoria, pr.nombre AS proveedor
+      FROM productos p
+      JOIN categorias c   ON c.id  = p.categoria_id
+      JOIN proveedores pr ON pr.id = p.proveedor_id
+      WHERE p.id = $1
+    `, [p_result_id]);
+    res.status(201).json(prod.rows[0]);
   } catch (err) {
+    await client.query('ROLLBACK');
     console.error(err);
     res.status(500).json({ error: 'Error al crear producto' });
+  } finally {
+    client.release();
   }
 });
 
-// PUT /api/productos/:id
-router.put('/:id', requireAuth, async (req, res) => {
+// PUT /api/productos/:id  — invoca SP sp_upsert_producto (UPDATE)
+router.put('/:id', requireAuth, requireRole('gerente', 'bodeguero'), async (req, res) => {
   const { nombre, descripcion, precio, stock, stock_minimo, categoria_id, proveedor_id } = req.body;
-  if (!nombre || !precio || !categoria_id || !proveedor_id) {
-    return res.status(400).json({ error: 'Campos requeridos: nombre, precio, categoria_id, proveedor_id' });
-  }
+  const client = await pool.connect();
   try {
-    const result = await pool.query(`
-      UPDATE productos SET nombre=$1, descripcion=$2, precio=$3, stock=$4,
-        stock_minimo=$5, categoria_id=$6, proveedor_id=$7
-      WHERE id=$8 RETURNING *
-    `, [nombre, descripcion, precio, stock, stock_minimo, categoria_id, proveedor_id, req.params.id]);
-    if (result.rows.length === 0) return res.status(404).json({ error: 'Producto no encontrado' });
-    res.json(result.rows[0]);
+    await client.query('BEGIN');
+
+    const result = await client.query(
+      `SELECT p_result_id, p_error
+       FROM sp_upsert_producto($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [req.params.id, nombre, descripcion || null, precio,
+       stock, stock_minimo, categoria_id, proveedor_id]
+    );
+    const { p_result_id, p_error } = result.rows[0];
+
+    if (p_error) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: p_error });
+    }
+
+    await client.query('COMMIT');
+
+    const prod = await pool.query(`
+      SELECT p.*, c.nombre AS categoria, pr.nombre AS proveedor
+      FROM productos p
+      JOIN categorias c   ON c.id  = p.categoria_id
+      JOIN proveedores pr ON pr.id = p.proveedor_id
+      WHERE p.id = $1
+    `, [p_result_id]);
+    res.json(prod.rows[0]);
   } catch (err) {
+    await client.query('ROLLBACK');
+    console.error(err);
     res.status(500).json({ error: 'Error al actualizar producto' });
+  } finally {
+    client.release();
   }
 });
 
-// DELETE /api/productos/:id
-router.delete('/:id', requireAuth, async (req, res) => {
+// DELETE /api/productos/:id  — solo gerente
+router.delete('/:id', requireAuth, requireRole('gerente'), async (req, res) => {
   try {
-    const result = await pool.query('DELETE FROM productos WHERE id=$1 RETURNING id', [req.params.id]);
-    if (result.rows.length === 0) return res.status(404).json({ error: 'Producto no encontrado' });
+    const result = await pool.query(
+      'DELETE FROM productos WHERE id=$1 RETURNING id',
+      [req.params.id]
+    );
+    if (result.rows.length === 0)
+      return res.status(404).json({ error: 'Producto no encontrado' });
     res.json({ message: 'Producto eliminado', id: result.rows[0].id });
   } catch (err) {
     res.status(500).json({ error: 'Error al eliminar producto. Puede tener ventas asociadas.' });

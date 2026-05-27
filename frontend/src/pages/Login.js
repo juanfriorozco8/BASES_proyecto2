@@ -3,7 +3,7 @@ import { useAuth } from '../context/AuthContext';
 
 export default function Login() {
   const { login } = useAuth();
-  const [email, setEmail]       = useState('admin@tienda.gt');
+  const [email, setEmail]       = useState('gerente@tienda.gt');
   const [password, setPassword] = useState('password');
   const [error, setError]       = useState('');
   const [loading, setLoading]   = useState(false);
@@ -20,6 +20,14 @@ export default function Login() {
       setLoading(false);
     }
   };
+
+  const creds = [
+    { rol: 'gerente',    email: 'gerente@tienda.gt' },
+    { rol: 'vendedor',   email: 'vendedor@tienda.gt' },
+    { rol: 'cajero',     email: 'cajero@tienda.gt' },
+    { rol: 'bodeguero',  email: 'bodeguero@tienda.gt' },
+    { rol: 'contador',   email: 'contador@tienda.gt' },
+  ];
 
   return (
     <div className="login-page">
@@ -54,15 +62,37 @@ export default function Login() {
               required
             />
           </div>
-          <button className="btn btn-primary" style={{ width: '100%', justifyContent: 'center' }} disabled={loading}>
+          <button
+            className="btn btn-primary"
+            style={{ width: '100%', justifyContent: 'center' }}
+            disabled={loading}
+          >
             {loading ? 'Ingresando...' : 'Ingresar →'}
           </button>
         </form>
 
-        <div style={{ marginTop: 20, padding: '12px', background: 'rgba(232,255,71,0.06)', borderRadius: 6, fontSize: 12, color: 'var(--text2)' }}>
-          <strong style={{ color: 'var(--accent)' }}>Credenciales de prueba:</strong><br/>
-          Admin: admin@tienda.gt / password<br/>
-          Vendedor: maria@tienda.gt / password
+        {/* Acceso rápido por rol */}
+        <div style={{ marginTop: 20 }}>
+          <div style={{ fontSize: 11, color: 'var(--text2)', marginBottom: 8, letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+            Usuarios de prueba — contraseña: <strong style={{ color: 'var(--accent)' }}>password</strong>
+          </div>
+          {creds.map(c => (
+            <button
+              key={c.rol}
+              onClick={() => { setEmail(c.email); setPassword('password'); }}
+              style={{
+                display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                width: '100%', background: 'var(--bg2)', border: '1px solid var(--border)',
+                borderRadius: 'var(--radius)', padding: '6px 12px', marginBottom: 4,
+                cursor: 'pointer', fontSize: 12, color: 'var(--text)',
+              }}
+            >
+              <span className="badge badge-blue" style={{ fontSize: 10, textTransform: 'capitalize' }}>
+                {c.rol}
+              </span>
+              <span style={{ color: 'var(--text2)' }}>{c.email}</span>
+            </button>
+          ))}
         </div>
       </div>
     </div>

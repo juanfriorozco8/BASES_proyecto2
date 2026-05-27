@@ -1,11 +1,13 @@
 const express = require('express');
 const pool    = require('../db/pool');
-const { requireAuth } = require('../middleware/auth');
+const { requireAuth, requireRole } = require('../middleware/auth');
 const router  = express.Router();
 
+// Todos los reportes: solo gerente y contador
+const soloReportes = requireRole('gerente', 'contador');
+
 // GET /api/reportes/ventas-por-categoria
-// GROUP BY + HAVING + JOIN múltiples tablas
-router.get('/ventas-por-categoria', requireAuth, async (req, res) => {
+router.get('/ventas-por-categoria', requireAuth, soloReportes, async (req, res) => {
   try {
     const result = await pool.query(`
       SELECT cat.nombre AS categoria,
@@ -14,9 +16,9 @@ router.get('/ventas-por-categoria', requireAuth, async (req, res) => {
              SUM(dv.subtotal)        AS ingresos_total,
              AVG(dv.subtotal)        AS promedio_subtotal
       FROM categorias cat
-      JOIN productos p    ON p.categoria_id = cat.id
-      JOIN detalle_ventas dv ON dv.producto_id = p.id
-      JOIN ventas v       ON v.id = dv.venta_id
+      JOIN productos p       ON p.categoria_id = cat.id
+      JOIN detalle_ventas dv ON dv.producto_id  = p.id
+      JOIN ventas v          ON v.id = dv.venta_id
       WHERE v.estado = 'completada'
       GROUP BY cat.id, cat.nombre
       HAVING SUM(dv.subtotal) > 0
@@ -30,14 +32,13 @@ router.get('/ventas-por-categoria', requireAuth, async (req, res) => {
 });
 
 // GET /api/reportes/top-productos
-// CTE (WITH) - top productos más vendidos
-router.get('/top-productos', requireAuth, async (req, res) => {
+router.get('/top-productos', requireAuth, soloReportes, async (req, res) => {
   try {
     const result = await pool.query(`
       WITH ventas_por_producto AS (
         SELECT dv.producto_id,
-               SUM(dv.cantidad)  AS unidades,
-               SUM(dv.subtotal)  AS ingresos
+               SUM(dv.cantidad) AS unidades,
+               SUM(dv.subtotal) AS ingresos
         FROM detalle_ventas dv
         JOIN ventas v ON v.id = dv.venta_id
         WHERE v.estado = 'completada'
@@ -50,7 +51,7 @@ router.get('/top-productos', requireAuth, async (req, res) => {
                vpp.ingresos,
                RANK() OVER (ORDER BY vpp.ingresos DESC) AS ranking
         FROM ventas_por_producto vpp
-        JOIN productos p    ON p.id = vpp.producto_id
+        JOIN productos p    ON p.id  = vpp.producto_id
         JOIN categorias cat ON cat.id = p.categoria_id
       )
       SELECT * FROM productos_rankeados
@@ -65,13 +66,12 @@ router.get('/top-productos', requireAuth, async (req, res) => {
 });
 
 // GET /api/reportes/clientes-frecuentes
-// Subquery correlacionado (EXISTS) + JOIN
-router.get('/clientes-frecuentes', requireAuth, async (req, res) => {
+router.get('/clientes-frecuentes', requireAuth, soloReportes, async (req, res) => {
   try {
     const result = await pool.query(`
       SELECT c.id, c.nombre || ' ' || c.apellido AS cliente,
              c.email, c.telefono,
-             COUNT(v.id) AS num_compras,
+             COUNT(v.id)  AS num_compras,
              SUM(v.total) AS total_gastado,
              MAX(v.fecha) AS ultima_compra
       FROM clientes c
@@ -79,8 +79,7 @@ router.get('/clientes-frecuentes', requireAuth, async (req, res) => {
       WHERE v.estado = 'completada'
         AND EXISTS (
           SELECT 1 FROM ventas v2
-          WHERE v2.cliente_id = c.id
-            AND v2.estado = 'completada'
+          WHERE v2.cliente_id = c.id AND v2.estado = 'completada'
           HAVING COUNT(*) >= 1
         )
       GROUP BY c.id, c.nombre, c.apellido, c.email, c.telefono
@@ -95,15 +94,14 @@ router.get('/clientes-frecuentes', requireAuth, async (req, res) => {
 });
 
 // GET /api/reportes/ventas-por-mes
-// GROUP BY con funciones de fecha
-router.get('/ventas-por-mes', requireAuth, async (req, res) => {
+router.get('/ventas-por-mes', requireAuth, soloReportes, async (req, res) => {
   try {
     const result = await pool.query(`
       SELECT TO_CHAR(fecha, 'YYYY-MM') AS mes,
-             COUNT(*)         AS total_ventas,
-             SUM(total)       AS ingresos,
-             AVG(total)       AS promedio_venta,
-             MAX(total)       AS venta_maxima
+             COUNT(*)       AS total_ventas,
+             SUM(total)     AS ingresos,
+             AVG(total)     AS promedio_venta,
+             MAX(total)     AS venta_maxima
       FROM ventas
       WHERE estado = 'completada'
       GROUP BY TO_CHAR(fecha, 'YYYY-MM')
@@ -117,8 +115,7 @@ router.get('/ventas-por-mes', requireAuth, async (req, res) => {
 });
 
 // GET /api/reportes/empleados-rendimiento
-// Subquery en FROM + JOIN
-router.get('/empleados-rendimiento', requireAuth, async (req, res) => {
+router.get('/empleados-rendimiento', requireAuth, soloReportes, async (req, res) => {
   try {
     const result = await pool.query(`
       SELECT e.nombre || ' ' || e.apellido AS empleado,
@@ -146,8 +143,7 @@ router.get('/empleados-rendimiento', requireAuth, async (req, res) => {
 });
 
 // GET /api/reportes/productos-sin-ventas
-// Subquery con NOT IN
-router.get('/productos-sin-ventas', requireAuth, async (req, res) => {
+router.get('/productos-sin-ventas', requireAuth, soloReportes, async (req, res) => {
   try {
     const result = await pool.query(`
       SELECT p.id, p.nombre, p.stock, p.precio, cat.nombre AS categoria
@@ -165,8 +161,8 @@ router.get('/productos-sin-ventas', requireAuth, async (req, res) => {
   }
 });
 
-// GET /api/reportes/ventas-detalle-view - usa la VIEW
-router.get('/ventas-detalle-view', requireAuth, async (req, res) => {
+// GET /api/reportes/ventas-detalle-view
+router.get('/ventas-detalle-view', requireAuth, soloReportes, async (req, res) => {
   try {
     const result = await pool.query(
       'SELECT * FROM vista_ventas_detalle ORDER BY fecha DESC LIMIT 100'
@@ -177,8 +173,24 @@ router.get('/ventas-detalle-view', requireAuth, async (req, res) => {
   }
 });
 
-// GET /api/reportes/export-csv/:tipo - exportar a CSV
-router.get('/export-csv/:tipo', requireAuth, async (req, res) => {
+// GET /api/reportes/ventas-periodo?inicio=2026-01-01&fin=2026-03-31
+// Invoca SP sp_reporte_ventas_periodo
+router.get('/ventas-periodo', requireAuth, soloReportes, async (req, res) => {
+  const { inicio, fin } = req.query;
+  try {
+    const result = await pool.query(
+      'SELECT * FROM sp_reporte_ventas_periodo($1::date, $2::date)',
+      [inicio || '2000-01-01', fin || '2099-12-31']
+    );
+    res.json(result.rows);
+  } catch (err) {
+    console.error(err);
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// GET /api/reportes/export-csv/:tipo
+router.get('/export-csv/:tipo', requireAuth, soloReportes, async (req, res) => {
   const { tipo } = req.params;
   let rows = [];
   let filename = 'reporte.csv';
@@ -195,22 +207,20 @@ router.get('/export-csv/:tipo', requireAuth, async (req, res) => {
         JOIN empleados e     ON e.id = v.empleado_id
         ORDER BY v.fecha DESC
       `);
-      rows = result.rows;
-      filename = 'ventas.csv';
+      rows = result.rows; filename = 'ventas.csv';
     } else if (tipo === 'productos') {
       const result = await pool.query(`
         SELECT p.id, p.nombre, p.precio, p.stock, p.stock_minimo,
                c.nombre AS categoria, pr.nombre AS proveedor
         FROM productos p
-        JOIN categorias c ON c.id = p.categoria_id
+        JOIN categorias c  ON c.id  = p.categoria_id
         JOIN proveedores pr ON pr.id = p.proveedor_id
         ORDER BY p.nombre
       `);
-      rows = result.rows;
-      filename = 'productos.csv';
+      rows = result.rows; filename = 'productos.csv';
     } else if (tipo === 'top-productos') {
       const result = await pool.query(`
-        WITH ventas_por_producto AS (
+        WITH vpp AS (
           SELECT dv.producto_id,
                  SUM(dv.cantidad) AS unidades,
                  SUM(dv.subtotal) AS ingresos
@@ -221,20 +231,18 @@ router.get('/export-csv/:tipo', requireAuth, async (req, res) => {
         )
         SELECT p.nombre AS producto, cat.nombre AS categoria,
                vpp.unidades, vpp.ingresos
-        FROM ventas_por_producto vpp
-        JOIN productos p ON p.id = vpp.producto_id
+        FROM vpp
+        JOIN productos p    ON p.id  = vpp.producto_id
         JOIN categorias cat ON cat.id = p.categoria_id
         ORDER BY vpp.ingresos DESC
       `);
-      rows = result.rows;
-      filename = 'top_productos.csv';
+      rows = result.rows; filename = 'top_productos.csv';
     } else {
       return res.status(400).json({ error: 'Tipo de reporte no válido' });
     }
 
-    if (rows.length === 0) {
+    if (rows.length === 0)
       return res.status(404).json({ error: 'Sin datos para exportar' });
-    }
 
     const headers = Object.keys(rows[0]);
     const csv = [
@@ -244,7 +252,7 @@ router.get('/export-csv/:tipo', requireAuth, async (req, res) => {
           const val = row[h] === null ? '' : String(row[h]);
           return val.includes(',') ? `"${val}"` : val;
         }).join(',')
-      )
+      ),
     ].join('\n');
 
     res.setHeader('Content-Type', 'text/csv');

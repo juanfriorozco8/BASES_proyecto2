@@ -1,22 +1,62 @@
 import React from 'react';
 import { useAuth } from '../context/AuthContext';
 
+// roles: qué roles pueden ver cada item del menú
 const NAV = [
   { section: 'PRINCIPAL' },
-  { path: 'dashboard',   label: 'Dashboard',    icon: '◈' },
+  {
+    path:  'dashboard',
+    label: 'Dashboard',
+    icon:  '◈',
+    roles: ['gerente', 'vendedor', 'cajero', 'bodeguero', 'contador'],
+  },
   { section: 'INVENTARIO' },
-  { path: 'productos',   label: 'Productos',    icon: '◻' },
-  { path: 'categorias',  label: 'Categorías',   icon: '◈', adminOnly: true },
-  { path: 'proveedores', label: 'Proveedores',  icon: '◉', adminOnly: true },
+  {
+    path:  'productos',
+    label: 'Productos',
+    icon:  '◻',
+    roles: ['gerente', 'vendedor', 'cajero', 'bodeguero', 'contador'],
+  },
+  {
+    path:  'categorias',
+    label: 'Categorías',
+    icon:  '◈',
+    roles: ['gerente', 'bodeguero'],
+  },
+  {
+    path:  'proveedores',
+    label: 'Proveedores',
+    icon:  '◉',
+    roles: ['gerente', 'bodeguero'],
+  },
   { section: 'VENTAS' },
-  { path: 'ventas',      label: 'Ventas',       icon: '◈' },
-  { path: 'clientes',    label: 'Clientes',     icon: '◻' },
+  {
+    path:  'ventas',
+    label: 'Ventas',
+    icon:  '◈',
+    roles: ['gerente', 'vendedor', 'cajero'],
+  },
+  {
+    path:  'clientes',
+    label: 'Clientes',
+    icon:  '◻',
+    roles: ['gerente', 'vendedor'],
+  },
   { section: 'ANÁLISIS' },
-  { path: 'reportes',    label: 'Reportes',     icon: '▤', adminOnly: true },
+  {
+    path:  'reportes',
+    label: 'Reportes',
+    icon:  '▤',
+    roles: ['gerente', 'contador'],
+  },
 ];
 
 export default function Sidebar({ current, onNav }) {
   const { user, logout } = useAuth();
+
+  const itemsVisibles = NAV.filter(
+    item => !item.roles || item.roles.includes(user?.rol)
+  );
 
   return (
     <div className="sidebar">
@@ -26,7 +66,7 @@ export default function Sidebar({ current, onNav }) {
       </div>
 
       <nav>
-        {NAV.filter(item => !item.adminOnly || user?.rol === 'admin').map((item, i) => {
+        {itemsVisibles.map((item, i) => {
           if (item.section) {
             return <div key={i} className="nav-section">{item.section}</div>;
           }
@@ -46,9 +86,15 @@ export default function Sidebar({ current, onNav }) {
       <div className="sidebar-footer">
         <div className="user-info">
           <strong>{user?.nombre} {user?.apellido}</strong>
-          <span className="badge badge-blue" style={{ fontSize: 10 }}>{user?.rol}</span>
+          <span className="badge badge-blue" style={{ fontSize: 10 }}>
+            {user?.rol}
+          </span>
         </div>
-        <button className="btn btn-secondary btn-sm" onClick={logout} style={{ width: '100%', justifyContent: 'center' }}>
+        <button
+          className="btn btn-secondary btn-sm"
+          onClick={logout}
+          style={{ width: '100%', justifyContent: 'center' }}
+        >
           Cerrar sesión
         </button>
       </div>
